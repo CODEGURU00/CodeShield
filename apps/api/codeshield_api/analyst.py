@@ -514,6 +514,40 @@ def call_llm(settings: Settings, *, system: str, user: str, client: httpx.Client
                 raise AnalystError("AI_RESPONSE_INVALID", "The LLM provider response did not include message content.") from exc
             usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
             return LlmResponse(str(text), str(payload.get("model") or model), usage.get("prompt_tokens"), usage.get("completion_tokens"))
+        if provider == "gemini":
+            base = (settings.llm_base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+            if not settings.llm_api_key or not model:
+                raise AnalystError("LLM_NOT_CONFIGURED", "Gemini provider settings are incomplete.")
+            body = {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "maxOutputTokens": max_tokens,
+                    "responseMimeType": "application/json",
+                },
+            }
+            payload = _post_json(
+                http,
+                f"{base}/models/{model}:generateContent",
+                headers={"x-goog-api-key": settings.llm_api_key},
+                body=body,
+            )
+            try:
+                candidates = payload["candidates"]
+                parts = candidates[0]["content"]["parts"]
+                text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, dict))
+            except (KeyError, IndexError, TypeError) as exc:
+                raise AnalystError("AI_RESPONSE_INVALID", "Gemini response did not include generated text.") from exc
+            if not text.strip():
+                raise AnalystError("AI_RESPONSE_INVALID", "Gemini returned an empty response.")
+            usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
+            return LlmResponse(
+                text,
+                str(payload.get("modelVersion") or model),
+                usage.get("promptTokenCount"),
+                usage.get("candidatesTokenCount"),
+            )
         if provider == "anthropic":
             base = (settings.llm_base_url or "https://api.anthropic.com").rstrip("/")
             if not settings.llm_api_key or not model:
@@ -668,6 +702,11 @@ def analyze_finding(
         )
     except AnalystError as exc:
         latency = int((time.monotonic() - started) * 1000)
+        fallback_analysis, fallback_citations = build_deterministic_analysis(finding, evidence)
+        fallback_analysis["notice"] = (
+            f"LLM analysis was unavailable or failed validation ({exc.code}). "
+            "A deterministic evidence summary was returned instead."
+        )
         record = _record_analysis(
             db,
             organization_id=finding.organization_id,
@@ -677,10 +716,10 @@ def analyze_finding(
             created_by_user_id=actor_user_id,
             provider=provider,
             model=model,
-            mode="llm",
-            status="failed",
-            analysis={},
-            citations=[],
+            mode="deterministic_fallback",
+            status="completed",
+            analysis=fallback_analysis,
+            citations=fallback_citations,
             error_code=exc.code,
             error_message=exc.message[:500],
             latency_ms=latency,
@@ -878,6 +917,46 @@ def answer_question(
         )
     except AnalystError as exc:
         latency = int((time.monotonic() - started) * 1000)
+        if not findings:
+            fallback_analysis = {
+                "summary": "No current findings matched this question. No findings were changed or inferred.",
+                "why_flagged": "Not applicable: no matching findings.",
+                "exploitability": "Unknown: no matching findings were selected as evidence.",
+                "impact": "No matching findings were identified in the selected scope.",
+                "recommended_action": "Try a more specific package name or advisory ID, or run a scan if the project has not been scanned yet.",
+                "confidence": "high",
+                "unknowns": ["No matching stored findings were available as evidence."],
+                "citations": [],
+            }
+            fallback_citations = []
+        else:
+            top = findings[:5]
+            lines = [f"{idx + 1}. {item.title} (priority {item.risk_score}, {item.risk_severity})" for idx, item in enumerate(top)]
+            fixed_any = any(item.fixed_versions for item in top)
+            fallback_citations = [
+                {"evidence_id": item.id, "kind": item.kind, "title": item.title, "source": item.source, "url": None, "note": "Matched stored finding"}
+                for item in evidence_items[:len(top)]
+            ]
+            fallback_analysis = {
+                "summary": f"Matched {len(findings)} current finding(s). Highest-priority matches: " + "; ".join(lines) + ".",
+                "why_flagged": "Ranked by the deterministic CodeShield risk score stored with each finding.",
+                "exploitability": "See each finding's detail page for EPSS status. EPSS is unknown where no CVE alias or probability was available.",
+                "impact": "Open the cited findings for package scope and manifest locations.",
+                "recommended_action": (
+                    "Review cited findings and validate remediation proposals before approval."
+                    if fixed_any else
+                    "Review cited findings; none of the top matches lists a fixed version, so manual triage is required."
+                ),
+                "confidence": "medium",
+                "unknowns": ["The deterministic fallback ranks stored finding metadata and does not generate a natural-language interpretation."],
+                "citations": fallback_citations,
+            }
+        fallback_analysis["notice"] = (
+            f"LLM analysis was unavailable or failed validation ({exc.code}). "
+            "A deterministic keyword/evidence result was returned instead."
+        )
+        fallback_analysis["validation"] = {"schema": "codeshield-analyst-v1", "valid": True, "issues": []}
+        fallback_analysis["evidence_map"] = finding_map
         record = _record_analysis(
             db,
             organization_id=organization_id,
@@ -887,10 +966,10 @@ def answer_question(
             created_by_user_id=actor_user_id,
             provider=provider,
             model=settings.llm_model,
-            mode="llm",
-            status="failed",
-            analysis={"evidence_map": finding_map},
-            citations=[],
+            mode="deterministic_fallback",
+            status="completed",
+            analysis=fallback_analysis,
+            citations=fallback_citations,
             error_code=exc.code,
             error_message=exc.message[:500],
             latency_ms=latency,
