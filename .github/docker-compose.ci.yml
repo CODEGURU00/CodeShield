@@ -1,5 +1,6 @@
-# CI-only port publication override. Keep the base stack bound to loopback.
+# CI-only port publication override. Replace the base port declaration
+# rather than merging duplicate target ports (which can leave it unpublished).
 services:
   web:
-    ports:
+    ports: !override
       - "127.0.0.1:3000:3000"
