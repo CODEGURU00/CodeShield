@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,7 +18,10 @@ class Settings(BaseSettings):
     )
 
     # ---- Runtime ---------------------------------------------------------
-    app_env: str = "development"
+    app_env: str = Field(
+        default="development",
+        validation_alias=AliasChoices("APP_ENV", "CODESHIELD_APP_ENV"),
+    )
     app_name: str = "CodeShield"
     log_level: str = "INFO"
     api_base_url: str = "http://localhost:8000"
