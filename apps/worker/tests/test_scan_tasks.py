@@ -30,7 +30,7 @@ from codeshield_engine.pipeline import PipelineResult
 from sqlalchemy import select
 
 from codeshield_worker import tasks
-from conftest import Seeded, make_finding, make_package_row, make_pipeline_result
+from apps.worker.tests.helpers import Seeded, make_finding, make_package_row, make_pipeline_result
 
 
 def _add_scan(seeded: Seeded, *, repository_id: uuid.UUID | None = None) -> uuid.UUID:
