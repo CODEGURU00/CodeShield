@@ -43,8 +43,11 @@ jobs:
           --health-timeout 3s
           --health-retries 5
     env:
+      APP_ENV: test
       DATABASE_URL: postgresql+psycopg://codeshield:codeshield_dev_password@127.0.0.1:5432/codeshield_test
       REDIS_URL: redis://127.0.0.1:6379/0
+      JWT_SECRET: "codeshield-ci-only-jwt-secret-not-for-production-00000000"
+      ENCRYPTION_KEY: "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
