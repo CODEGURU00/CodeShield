@@ -18,7 +18,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping, Sequence
 
 from ..errors import ScannerError
@@ -102,20 +102,50 @@ def build_gitleaks_command(
 
 
 def _relative_path(raw_path: str, source_root: Path) -> str | None:
-    """Convert Gitleaks' absolute file path into a repo-relative POSIX path."""
-    if not raw_path:
+    """Convert scanner paths to safe repository-relative POSIX paths.
+
+    Gitleaks may emit Windows paths even when its JSON report is parsed on a
+    Linux worker (and vice versa in tests). pathlib.Path follows the host
+    platform, so on POSIX a value such as C:/outside/secret.env looks relative
+    and can accidentally retain the full host path. Detect Windows path syntax
+    explicitly before applying host-native path resolution.
+    """
+    raw = str(raw_path or "").strip()
+    if not raw:
         return None
+
+    windows_path = PureWindowsPath(raw)
+    is_windows_path = bool(windows_path.drive) or ("\\" in raw and bool(windows_path.root))
+    if is_windows_path:
+        root_windows = PureWindowsPath(str(source_root.resolve()))
+        if windows_path.is_absolute():
+            try:
+                # A rooted Windows path without a drive inherits the source
+                # root's drive on Windows; it is not safe as a relative path.
+                if not windows_path.drive and root_windows.drive:
+                    windows_path = PureWindowsPath(root_windows.drive + str(windows_path))
+                relative = windows_path.relative_to(root_windows)
+                if any(part == ".." for part in relative.parts):
+                    return windows_path.name or None
+                return PurePosixPath(*relative.parts).as_posix() or windows_path.name or None
+            except (ValueError, OSError):
+                # Outside the scanned repository: retain only the basename.
+                return windows_path.name or None
+        # Windows-style relative path: normalize separators before resolving.
+        candidate = source_root / Path(windows_path.as_posix())
+    else:
+        candidate = Path(raw)
+
     try:
-        candidate = Path(raw_path)
         if not candidate.is_absolute():
             candidate = source_root / candidate
         resolved = candidate.resolve()
         root = source_root.resolve()
-        rel = resolved.relative_to(root)
-        return rel.as_posix()
+        relative = resolved.relative_to(root)
+        return relative.as_posix()
     except (ValueError, OSError):
         # Never leak host absolute paths into persisted findings.
-        name = Path(raw_path).name
+        name = PureWindowsPath(raw).name or Path(raw).name
         return name or None
 
 
