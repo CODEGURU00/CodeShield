@@ -59,14 +59,31 @@ GITHUB_APP_PRIVATE_KEY=<pem-with-\n-escapes>
 GITHUB_WEBHOOK_SECRET=<random-secret>
 ```
 
-## 3. Docker Compose Deployment (Linux / Docker hosts)
+## 3. Local Docker Compose Stack
 
-1. Copy `.env.example` to `.env`, generate `JWT_SECRET`, `ENCRYPTION_KEY`, and set `POSTGRES_PASSWORD`.
-2. Set `COOKIE_SECURE=true`, `EXPOSE_PASSWORD_RESET_TOKEN=false`, and `CODESHIELD_APP_ENV=production` behind your TLS reverse proxy.
-3. Run:
+1. Install Docker Engine and the Docker Compose plugin.
+2. Copy `.env.example` to `.env`. Replace `POSTGRES_PASSWORD`, `JWT_SECRET`, and `ENCRYPTION_KEY` with fresh random values.
+3. Start the stack:
    ```bash
+   docker compose config --quiet
    docker compose up --build -d
    ```
-4. Check `http://127.0.0.1:8000/health` and `http://127.0.0.1:3000`.
+4. Check `http://127.0.0.1:8000/health` and `http://127.0.0.1:3000`. The Compose worker explicitly selects the Linux scanner binaries installed in its image, overriding Windows paths in the developer template.
 
-*(Note: Docker Compose was delivered and reviewed structurally, but not executed on the Windows host where Docker is not installed.)*
+## 4. Public Production Deployment (single Linux host)
+
+The repository includes `docker-compose.prod.yml` and a Caddy configuration for automatic HTTPS. This is a single-host deployment, not a horizontally scalable setup.
+
+1. Provision a Linux VPS with Docker Engine and the Compose plugin. Point the domain's DNS A/AAAA records to the VPS and allow inbound TCP 80/443 (plus UDP 443 for HTTP/3).
+2. Copy `.env.example` to `.env`. Set strong unique `POSTGRES_PASSWORD`, `JWT_SECRET`, and valid Fernet `ENCRYPTION_KEY` values. Set `CODESHIELD_DOMAIN` to the DNS hostname only, for example `security.example.com`.
+3. Keep `LLM_PROVIDER=none` unless you have a valid provider/model/key configured. Never commit `.env` or put credentials in GitHub issues, screenshots, or demo fixtures.
+4. Start both Compose files:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+   ```
+5. Open `https://$CODESHIELD_DOMAIN`. Caddy obtains and renews certificates automatically. The API and web host ports remain bound to loopback; public traffic enters through Caddy.
+
+**Production blockers that remain:** SMTP is not implemented/configured, so password-reset and invitation email delivery are unavailable; with production settings, reset tokens are not exposed in API responses. The MVP stores uploads/reports on a local Docker volume, so keep one application host/worker and configure encrypted backups. Do not scale API/worker replicas or move to multiple hosts until storage is migrated to shared object storage and operational backup/restore has been tested.
+
+Docker Compose was not executable in the current Windows/container environment. The GitHub Actions `compose-e2e` job now builds the images, starts all services, checks health, and runs the browser-to-worker workflow on a Docker-capable Linux runner. Treat only a successful run of that job as proof the Compose path passed.
