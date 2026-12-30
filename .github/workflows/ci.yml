@@ -112,10 +112,11 @@ jobs:
           python scripts/dev/make_demo_fixture.py
       - name: Validate Compose configurations
         run: |
-          docker compose config --quiet
+          docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
       - name: Build and start the full stack
-        run: docker compose up --build -d
+        run: docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml up --build -d
+          docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml port web 3000
       - name: Wait for API and web health
         run: |
           python - <<'PY'
@@ -148,6 +149,6 @@ jobs:
       - name: Print service logs on failure and clean up
         if: always()
         run: |
-          docker compose ps
-          docker compose logs --no-color || true
-          docker compose down --volumes --remove-orphans
+          docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml ps
+          docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml logs --no-color || true
+          docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml down --volumes --remove-orphans
