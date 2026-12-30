@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeshield-worker"
+version = "0.1.0"
+description = "CodeShield Celery worker: executes scans and remediation validation."
+requires-python = ">=3.11"
+dependencies = [
+  "celery==5.4.0",
+  "kombu>=5.3.4,<5.5",
+  "redis==5.2.1",
+  "codeshield-engine==0.1.0",
+  "codeshield-api==0.1.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["codeshield_worker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
