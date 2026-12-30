@@ -116,11 +116,14 @@ class Settings(BaseSettings):
 
     @property
     def llm_configured(self) -> bool:
-        if self.llm_provider in {"", "none", "disabled", "deterministic"}:
+        provider = (self.llm_provider or "none").strip().lower()
+        if provider in {"", "none", "disabled", "deterministic"}:
             return False
-        if self.llm_provider == "ollama":
+        if provider == "ollama":
             return bool(self.llm_model and self.llm_base_url)
-        return bool(self.llm_api_key and self.llm_model)
+        if provider in {"gemini", "openai", "openai_compatible", "anthropic"}:
+            return bool(self.llm_api_key and self.llm_model)
+        return False
 
     @property
     def github_app_configured(self) -> bool:
