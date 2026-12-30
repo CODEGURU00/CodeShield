@@ -115,7 +115,8 @@ jobs:
           docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
       - name: Build and start the full stack
-        run: docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml up --build -d
+        run: |
+          docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml up --build -d
           docker compose -f docker-compose.yml -f .github/docker-compose.ci.yml port web 3000
       - name: Wait for API and web health
         run: |
