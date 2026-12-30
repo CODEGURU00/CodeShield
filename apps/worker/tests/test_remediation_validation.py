@@ -17,7 +17,7 @@ from codeshield_engine.errors import ArchiveError, ScannerUnavailable
 from codeshield_engine.pipeline import ScanOptions, ToolPaths
 
 from codeshield_worker.remediation_validation import ValidationInputs, validate_remediation_workspace
-from conftest import make_finding, make_package_row, make_pipeline_result, make_repo_zip
+from apps.worker.tests.helpers import make_finding, make_package_row, make_pipeline_result, make_repo_zip
 
 COMPAT_OK = {
     "tool": "pip",
