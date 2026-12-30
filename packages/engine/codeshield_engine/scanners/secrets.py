@@ -18,7 +18,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping, Sequence
 
 from ..errors import ScannerError
@@ -102,11 +102,27 @@ def build_gitleaks_command(
 
 
 def _relative_path(raw_path: str, source_root: Path) -> str | None:
-    """Convert Gitleaks' absolute file path into a repo-relative POSIX path."""
-    if not raw_path:
+    """Return a safe repository-relative path without leaking host paths.
+
+    Gitleaks emits native absolute paths, but reports can also contain Windows
+    paths when fixtures or imported reports cross operating systems. pathlib
+    on POSIX does not consider C:/... or backslash paths absolute; treating
+    one as a path below source_root would accidentally persist the full host
+    path. Detect that case before joining it to the repository root.
+    """
+    raw = raw_path.strip()
+    if not raw:
         return None
+
+    windows_path = PureWindowsPath(raw)
+    if os.name != "nt" and (windows_path.drive or windows_path.root):
+        # On a non-Windows host we cannot safely prove this path is under the
+        # scanned root. Keep only its basename, never the host path.
+        return windows_path.name or None
+
     try:
-        candidate = Path(raw_path)
+        normalized = raw if os.name == "nt" else raw.replace("\\", "/")
+        candidate = Path(normalized)
         if not candidate.is_absolute():
             candidate = source_root / candidate
         resolved = candidate.resolve()
@@ -115,8 +131,8 @@ def _relative_path(raw_path: str, source_root: Path) -> str | None:
         return rel.as_posix()
     except (ValueError, OSError):
         # Never leak host absolute paths into persisted findings.
-        name = Path(raw_path).name
-        return name or None
+        name = Path(raw.replace("\\", "/")).name
+        return name or windows_path.name or None
 
 
 def parse_gitleaks_report(payload: Any, source_root: Path) -> list[SecretFinding]:
