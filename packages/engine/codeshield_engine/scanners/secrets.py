@@ -115,7 +115,7 @@ def _relative_path(raw_path: str, source_root: Path) -> str | None:
         return None
 
     windows_path = PureWindowsPath(raw)
-    if os.name != "nt" and (windows_path.drive or windows_path.root):
+    if os.name != "nt" and (windows_path.drive or raw.startswith("\\\\")):
         # On a non-Windows host we cannot safely prove this path is under the
         # scanned root. Keep only its basename, never the host path.
         return windows_path.name or None
