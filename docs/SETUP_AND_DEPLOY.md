@@ -44,13 +44,25 @@ npm --prefix apps/web run dev
 ## 2. Optional Integrations
 
 ### LLM Analyst Provider
-By default `LLM_PROVIDER=none` (deterministic evidence summary mode). To enable an LLM:
+By default `LLM_PROVIDER=none` (deterministic evidence summary mode). Gemini is supported through the backend's `generateContent` API. Configure these values only in the private API runtime environment or its secret manager:
+
 ```env
-LLM_PROVIDER=openai            # openai | openai_compatible | anthropic | ollama
-LLM_API_KEY=<your-key>
-LLM_MODEL=gpt-4o-mini
-LLM_BASE_URL=                  # required for openai_compatible / ollama
+LLM_PROVIDER=gemini
+LLM_API_KEY=<injected-by-secret-manager>
+LLM_MODEL=<enabled-gemini-model-id>
+LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+LLM_TIMEOUT_SECONDS=45
+LLM_MAX_OUTPUT_TOKENS=1400
 ```
+
+Other supported providers: `openai`, `openai_compatible`, `anthropic`, and `ollama`.
+
+**Secret handling**
+- Never put a real key in `.env.example`, source code, Docker image layers, logs, or a committed file.
+- For local development, keep the actual value only in the ignored local `.env` file. For deployment, inject `LLM_API_KEY` directly into the API service from the host's secret manager.
+- A GitHub Actions secret is only available to a workflow that explicitly maps it into a job. It does not automatically configure a deployed API.
+- If the provider is unavailable, times out, or returns output that fails schema/evidence validation, CodeShield stores a completed deterministic fallback with a visible notice. The scanner, SBOM, vulnerability enrichment, and deterministic risk scoring continue independently of Gemini.
+- Never reuse a key that was committed to a public repository. Revoke it at the provider first; removing it from the current file does not erase Git history.
 
 ### GitHub App
 ```env
