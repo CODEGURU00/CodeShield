@@ -45,6 +45,10 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://codeshield:codeshield_dev_password@127.0.0.1:5432/codeshield_test
       REDIS_URL: redis://127.0.0.1:6379/0
+      # Non-production values required when Alembic imports application settings
+      # before pytest can install its test fixtures.
+      JWT_SECRET: ci-only-jwt-secret-never-use-in-production-000000
+      ENCRYPTION_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
