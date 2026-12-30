@@ -162,3 +162,56 @@ def test_analyst_history_filters_by_scope_and_org(workspace, make_client):
 
     other = new_workspace(make_client, "analyst-history-other@example.com", org_name="Other Org")
     assert other.client.get("/api/v1/analyst/history", headers=other.headers).json()["data"] == []
+
+
+def test_gemini_provider_uses_private_key_header_and_parses_response():
+    import httpx
+
+    from codeshield_api.analyst import call_llm
+    from codeshield_api.config import Settings
+
+    captured = {}
+
+    def handler(request):
+        captured["url"] = str(request.url)
+        captured["headers"] = request.headers
+        captured["body"] = request.read().decode("utf-8")
+        return httpx.Response(
+            200,
+            json={
+                "modelVersion": "gemini-test-model",
+                "candidates": [{"content": {"parts": [{"text": '{"summary":"ok"}'}]}}],
+                "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 5},
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    settings = Settings(
+        jwt_secret="x" * 40,
+        encryption_key="x" * 40,
+        llm_provider="gemini",
+        llm_api_key="unit-test-secret",
+        llm_model="gemini-test-model",
+    )
+    result = call_llm(settings, system="system", user="user", client=client)
+
+    assert captured["url"].endswith("/models/gemini-test-model:generateContent")
+    assert captured["headers"]["x-goog-api-key"] == "unit-test-secret"
+    assert "unit-test-secret" not in captured["url"]
+    assert result.text == '{"summary":"ok"}'
+    assert result.prompt_tokens == 12
+    assert result.completion_tokens == 5
+    client.close()
+
+
+def test_gemini_provider_requires_key_and_model():
+    from codeshield_api.config import Settings
+
+    settings = Settings(
+        jwt_secret="x" * 40,
+        encryption_key="x" * 40,
+        llm_provider="gemini",
+        llm_api_key=None,
+        llm_model="gemini-test-model",
+    )
+    assert settings.llm_configured is False
