@@ -115,7 +115,7 @@ def _relative_path(raw_path: str, source_root: Path) -> str | None:
         return None
 
     windows_path = PureWindowsPath(raw)
-    is_windows_path = bool(windows_path.drive) or ("\\" in raw and bool(windows_path.root))
+    is_windows_path = bool(windows_path.drive) or ("\\" in raw)
     if is_windows_path:
         root_windows = PureWindowsPath(str(source_root.resolve()))
         if windows_path.is_absolute():
