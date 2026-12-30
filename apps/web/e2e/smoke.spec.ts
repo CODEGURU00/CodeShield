@@ -39,7 +39,7 @@ test("full user flow: register -> org -> project -> ZIP import -> dashboard & re
   // Do not treat a queued scan as a successful end-to-end run. Wait until the
   // worker has finished and the API has returned persisted findings.
   await expect(page.getByText("Completed", { exact: true })).toBeVisible({ timeout: 90_000 });
-  await expect(page.locator("tbody tr").first()).toBeVisible();
+  await expect(page.locator('tbody a[href^="/findings/"]').first()).toBeVisible();
 
   // Analyst page shows honest deterministic mode notice
   await page.getByRole("link", { name: "AI Analyst" }).first().click();
