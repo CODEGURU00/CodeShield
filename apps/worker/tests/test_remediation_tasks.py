@@ -12,7 +12,7 @@ from codeshield_api.models import AuditLog, Finding, Remediation
 from sqlalchemy import select
 
 from codeshield_worker import tasks
-from conftest import Seeded
+from apps.worker.tests.helpers import Seeded
 
 
 def _seed_finding_and_remediation(
