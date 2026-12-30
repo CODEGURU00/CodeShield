@@ -109,8 +109,10 @@ jobs:
           LLM_PROVIDER=none
           EOF
           python scripts/dev/make_demo_fixture.py
-      - name: Validate Compose configuration
-        run: docker compose config --quiet
+      - name: Validate Compose configurations
+        run: |
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
       - name: Build and start the full stack
         run: docker compose up --build -d
       - name: Wait for API and web health
