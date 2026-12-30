@@ -102,6 +102,7 @@ jobs:
           FRONTEND_URL=http://localhost:3000
           CORS_ORIGINS=http://localhost:3000
           POSTGRES_PASSWORD=compose-ci-password-never-use-in-production
+          CODESHIELD_DOMAIN=codeshield.example.test
           JWT_SECRET=ci-only-compose-jwt-secret-never-use-in-production
           ENCRYPTION_KEY=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
           COOKIE_SECURE=false
