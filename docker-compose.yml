@@ -86,6 +86,12 @@ services:
       DATABASE_URL: postgresql+psycopg://codeshield:${POSTGRES_PASSWORD}@postgres:5432/codeshield
       REDIS_URL: redis://redis:6379/0
       DATA_DIR: /var/lib/codeshield
+      # The host .env template contains Windows executable paths. Force the
+      # Linux binaries installed in the worker image for Compose deployments.
+      SYFT_PATH: /usr/local/bin/syft
+      OSV_SCANNER_PATH: /usr/local/bin/osv-scanner
+      GITLEAKS_PATH: /usr/local/bin/gitleaks
+      GITLEAKS_CONFIG_PATH: /etc/codeshield/gitleaks.toml
     volumes:
       - appdata:/var/lib/codeshield
     depends_on:
