@@ -306,3 +306,25 @@ def test_repository_import_assigns_org_and_rejects_cross_org_project(workspace, 
     response = import_zip(workspace, project["id"], name="stolen")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
+
+def test_foreign_org_cannot_read_repository_scan_or_findings(workspace, make_client):
+    context = setup_scan(workspace)
+    other = new_workspace(make_client, "foreign-reader@example.com", org_name="Foreign Reader Org")
+
+    # Resource identifiers are not capabilities: another tenant must not be
+    # able to read these records by guessing or learning their UUIDs.
+    assert other.client.get(
+        f"/api/v1/repositories/{context['repository_id']}", headers=other.headers
+    ).status_code == 404
+    assert other.client.get(
+        f"/api/v1/scans/{context['scan_id']}", headers=other.headers
+    ).status_code == 404
+    assert other.client.get(
+        f"/api/v1/scans/{context['scan_id']}/findings", headers=other.headers
+    ).status_code == 404
+    assert other.client.get(
+        f"/api/v1/findings/{context['finding_ids']['vulnerability']}", headers=other.headers
+    ).status_code == 404
+    assert other.client.get(
+        f"/api/v1/scans/{context['scan_id']}/sbom", headers=other.headers
+    ).status_code == 404

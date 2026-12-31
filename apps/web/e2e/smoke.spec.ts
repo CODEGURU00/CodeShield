@@ -22,7 +22,7 @@ test("full user flow: register -> org -> project -> ZIP import -> dashboard & re
   await page.getByRole("link", { name: "Projects" }).first().click();
   await page.getByLabel("Project name").fill("E2E Demo Project");
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page.getByText("E2E Demo Project")).toBeVisible();
+  await expect(page.getByText("E2E Demo Project").first()).toBeVisible();
 
   await page.getByRole("link", { name: "Repositories" }).first().click();
   const fixturePath = path.resolve(__dirname, "../../../.local/fixtures/vulnerable-demo.zip");
@@ -35,6 +35,11 @@ test("full user flow: register -> org -> project -> ZIP import -> dashboard & re
   await page.getByRole("button", { name: "Scan", exact: true }).click();
   await expect(page).toHaveURL(/\/scans\/[0-9a-f-]+/);
   await expect(page.getByRole("heading", { name: "demo-repo" })).toBeVisible();
+
+  // Do not treat a queued scan as a successful end-to-end run. Wait until the
+  // worker has finished and the API has returned persisted findings.
+  await expect(page.getByText("Completed", { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(page.locator('tbody a[href^="/findings/"]').first()).toBeVisible();
 
   // Analyst page shows honest deterministic mode notice
   await page.getByRole("link", { name: "AI Analyst" }).first().click();
