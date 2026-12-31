@@ -22,7 +22,7 @@ test("full user flow: register -> org -> project -> ZIP import -> dashboard & re
   await page.getByRole("link", { name: "Projects" }).first().click();
   await page.getByLabel("Project name").fill("E2E Demo Project");
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page.getByText("E2E Demo Project")).toBeVisible();
+  await expect(page.getByText("E2E Demo Project").first()).toBeVisible();
 
   await page.getByRole("link", { name: "Repositories" }).first().click();
   const fixturePath = path.resolve(__dirname, "../../../.local/fixtures/vulnerable-demo.zip");
