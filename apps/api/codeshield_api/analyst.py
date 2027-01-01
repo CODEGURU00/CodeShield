@@ -9,10 +9,14 @@ Design guarantees
   context, EPSS). Raw repository files and raw secret values are never sent.
 * Every piece of external evidence is wrapped as untrusted data. Output is
   parsed as strict JSON, schema validated, and citations must reference
-  evidence ids that were actually provided. Identifiers (CVE/GHSA) that do not
-  appear in the evidence cause the output to be rejected as invalid.
-* Failures are persisted with ``status="failed"`` and never presented as
-  successful analyses.
+  evidence ids that were actually provided. Citations to unknown evidence and
+  identifiers (CVE/GHSA) that do not appear in the evidence cause the output to
+  be rejected as invalid.
+* LLM failures (timeouts, HTTP errors, invalid JSON, schema or grounding
+  failures) are recorded with their error code and a deterministic fallback
+  summary is persisted with ``mode="deterministic_fallback"`` and an explicit
+  notice. Model output that failed validation is never presented as an LLM
+  analysis.
 """
 
 from __future__ import annotations
@@ -221,8 +225,9 @@ def build_finding_evidence(finding: Finding, *, repository_name: str | None = No
             f"Repository: {repository_name or 'unknown'}\nFile location: {', '.join(finding.locations or []) or 'unknown'}",
             "codeshield:scan-evidence",
         )
-    fixed = ", ".join(finding.fixed_versions or []) or "none recorded in advisory evidence"
-    add("fixed_versions", "Remediation evidence", f"Fixed versions recorded: {fixed}", "codeshield:scan-evidence")
+    if finding.finding_type == "vulnerability":
+        fixed = ", ".join(finding.fixed_versions or []) or "none recorded in advisory evidence"
+        add("fixed_versions", "Remediation evidence", f"Fixed versions recorded: {fixed}", "codeshield:scan-evidence")
     return items
 
 
@@ -323,7 +328,10 @@ def validate_analyst_output(
     notes_by_id = {c.evidence_id.upper(): c.note for c in output.citations}
     invalid = [c.evidence_id for c in output.citations if c.evidence_id.upper() not in known_ids]
     if invalid:
-        issues.append("citations_referenced_unknown_evidence")
+        raise AnalystError(
+            "AI_CITATIONS_INVALID",
+            "Model output cited evidence ids that were not provided: " + ", ".join(invalid[:5]),
+        )
     for item in evidence:
         if item.id in notes_by_id and item.id not in seen_ids:
             seen_ids.add(item.id)
@@ -356,7 +364,7 @@ def validate_analyst_output(
 # ---- Deterministic summaries -----------------------------------------------
 
 
-def _humanize_unknown(code: str, finding: Finding) -> str:
+def _humanize_unknown(code: str) -> str:
     mapping = {
         "severity_unknown": "No CVSS score or advisory severity label was available; severity factor uses an unknown placeholder (50).",
         "epss_no_cve": "The advisory lists no CVE alias, so EPSS exploitation probability could not be queried.",
@@ -374,7 +382,7 @@ def _deterministic_unknowns(finding: Finding) -> list[str]:
     unknowns: list[str] = []
     for code in risk.get("unknowns") or []:
         if isinstance(code, str):
-            text = _humanize_unknown(code, finding)
+            text = _humanize_unknown(code)
             if text not in unknowns:
                 unknowns.append(text)
     if finding.finding_type == "vulnerability" and not finding.fixed_versions:
@@ -468,13 +476,36 @@ class LlmResponse:
     completion_tokens: int | None = None
 
 
+_RETRYABLE_LLM_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_LLM_ATTEMPTS = 3
+
+
+def _llm_retry_delay(response: httpx.Response, attempt: int) -> float:
+    retry_after = response.headers.get("retry-after")
+    if retry_after:
+        try:
+            return min(max(float(retry_after), 0.0), 5.0)
+        except ValueError:
+            pass
+    return min(0.5 * (2**attempt), 4.0)
+
+
 def _post_json(client: httpx.Client, url: str, *, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
-    try:
-        response = client.post(url, headers=headers, json=body)
-    except httpx.TimeoutException as exc:
-        raise AnalystError("LLM_TIMEOUT", "The configured LLM provider timed out.") from exc
-    except httpx.HTTPError as exc:
-        raise AnalystError("LLM_UNAVAILABLE", "The configured LLM provider could not be reached.") from exc
+    response: httpx.Response | None = None
+    for attempt in range(_MAX_LLM_ATTEMPTS):
+        try:
+            response = client.post(url, headers=headers, json=body)
+        except httpx.TimeoutException as exc:
+            raise AnalystError("LLM_TIMEOUT", "The configured LLM provider timed out.") from exc
+        except httpx.HTTPError as exc:
+            raise AnalystError("LLM_UNAVAILABLE", "The configured LLM provider could not be reached.") from exc
+        if response.status_code in _RETRYABLE_LLM_STATUSES and attempt < _MAX_LLM_ATTEMPTS - 1:
+            delay = _llm_retry_delay(response, attempt)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        break
+    assert response is not None
     if response.status_code >= 400:
         raise AnalystError("LLM_HTTP_ERROR", f"The configured LLM provider returned HTTP {response.status_code}.")
     try:
@@ -827,45 +858,67 @@ def answer_question(
         )
 
     scope = "finding" if finding_id else ("project" if project_id else "organization")
+    if not findings:
+        # Never spend an LLM call (or invite an answer without evidence) when
+        # no stored finding matched the question.
+        analysis = {
+            "summary": "No current findings in this organization matched your question. No findings were changed or inferred.",
+            "why_flagged": "Not applicable: no matching findings.",
+            "exploitability": "Unknown: no matching findings were selected as evidence.",
+            "impact": "No matching findings were identified in the selected scope.",
+            "recommended_action": "Try a more specific package name or advisory ID, or run a scan if the project has not been scanned yet.",
+            "confidence": "high",
+            "unknowns": ["The deterministic matcher only selects findings whose stored metadata contains a keyword from the question."],
+            "citations": [],
+            "notice": (
+                "No stored findings matched the question, so the LLM provider was not called; no findings were inferred."
+                if settings.llm_configured
+                else "LLM provider is not configured. This is a deterministic keyword search over stored findings, not a generative answer."
+            ),
+            "validation": {"schema": "codeshield-analyst-v1", "valid": True, "issues": []},
+        }
+        record = _record_analysis(
+            db,
+            organization_id=organization_id,
+            finding_id=finding_id,
+            scope=scope,
+            question=question,
+            created_by_user_id=actor_user_id,
+            provider="deterministic",
+            model=None,
+            mode="deterministic",
+            status="completed",
+            analysis=analysis,
+            citations=[],
+        )
+        record.analysis = {**analysis, "evidence_map": finding_map}
+        db.commit()
+        return record, finding_map
+
     if not settings.llm_configured:
-        if not findings:
-            analysis = {
-                "summary": "No current findings in this organization matched your question. No findings were changed or inferred.",
-                "why_flagged": "Not applicable: no matching findings.",
-                "exploitability": "Unknown: no matching findings were selected as evidence.",
-                "impact": "No matching findings were identified in the selected scope.",
-                "recommended_action": "Try a more specific package name or advisory ID, or run a scan if the project has not been scanned yet.",
-                "confidence": "high",
-                "unknowns": ["The deterministic matcher only selects findings whose stored metadata contains a keyword from the question."],
-                "citations": [],
-                "notice": "LLM provider is not configured. This is a deterministic keyword search over stored findings, not a generative answer.",
-                "validation": {"schema": "codeshield-analyst-v1", "valid": True, "issues": []},
-            }
-            citations: list[dict[str, Any]] = []
-        else:
-            top = findings[:5]
-            lines = [f"{idx + 1}. {f.title} — priority {f.risk_score} ({f.risk_severity})" for idx, f in enumerate(top)]
-            fixed_any = any(f.fixed_versions for f in top)
-            analysis = {
-                "summary": f"Matched {len(findings)} current finding(s) for your question. Highest-priority matches: " + "; ".join(lines) + ".",
-                "why_flagged": "Ranked by the deterministic CodeShield risk score (R = 0.35S + 0.25E + 0.20X + 0.20C) stored with each finding.",
-                "exploitability": "See each finding's detail page for EPSS status. EPSS is unknown where no CVE alias or probability was available.",
-                "impact": "Open the cited findings' detail pages for package scope (direct/transitive), manifest locations and deprecation context.",
-                "recommended_action": (
-                    "Review the cited findings, generate remediation proposals for those with verified fixed versions, and validate before approval."
-                    if fixed_any
-                    else "Review the cited findings; none of the top matches lists a fixed version, so manual triage is required."
-                ),
-                "confidence": "medium",
-                "unknowns": ["This deterministic answer does not interpret the question beyond keyword matching over stored finding metadata."],
-                "citations": [
-                    {"evidence_id": item.id, "kind": item.kind, "title": item.title, "source": item.source, "url": None, "note": "Matched stored finding"}
-                    for item in evidence_items[: len(top)]
-                ],
-                "notice": "LLM provider is not configured. This is a deterministic keyword search over stored findings, not a generative answer.",
-                "validation": {"schema": "codeshield-analyst-v1", "valid": True, "issues": []},
-            }
-            citations = analysis["citations"]
+        top = findings[:5]
+        lines = [f"{idx + 1}. {f.title} — priority {f.risk_score} ({f.risk_severity})" for idx, f in enumerate(top)]
+        fixed_any = any(f.fixed_versions for f in top)
+        analysis = {
+            "summary": f"Matched {len(findings)} current finding(s) for your question. Highest-priority matches: " + "; ".join(lines) + ".",
+            "why_flagged": "Ranked by the deterministic CodeShield risk score (R = 0.35S + 0.25E + 0.20X + 0.20C) stored with each finding.",
+            "exploitability": "See each finding's detail page for EPSS status. EPSS is unknown where no CVE alias or probability was available.",
+            "impact": "Open the cited findings' detail pages for package scope (direct/transitive), manifest locations and deprecation context.",
+            "recommended_action": (
+                "Review the cited findings, generate remediation proposals for those with verified fixed versions, and validate before approval."
+                if fixed_any
+                else "Review the cited findings; none of the top matches lists a fixed version, so manual triage is required."
+            ),
+            "confidence": "medium",
+            "unknowns": ["This deterministic answer does not interpret the question beyond keyword matching over stored finding metadata."],
+            "citations": [
+                {"evidence_id": item.id, "kind": item.kind, "title": item.title, "source": item.source, "url": None, "note": "Matched stored finding"}
+                for item in evidence_items[: len(top)]
+            ],
+            "notice": "LLM provider is not configured. This is a deterministic keyword search over stored findings, not a generative answer.",
+            "validation": {"schema": "codeshield-analyst-v1", "valid": True, "issues": []},
+        }
+        citations: list[dict[str, Any]] = analysis["citations"]
         record = _record_analysis(
             db,
             organization_id=organization_id,
@@ -917,40 +970,27 @@ def answer_question(
         )
     except AnalystError as exc:
         latency = int((time.monotonic() - started) * 1000)
-        if not findings:
-            fallback_analysis = {
-                "summary": "No current findings matched this question. No findings were changed or inferred.",
-                "why_flagged": "Not applicable: no matching findings.",
-                "exploitability": "Unknown: no matching findings were selected as evidence.",
-                "impact": "No matching findings were identified in the selected scope.",
-                "recommended_action": "Try a more specific package name or advisory ID, or run a scan if the project has not been scanned yet.",
-                "confidence": "high",
-                "unknowns": ["No matching stored findings were available as evidence."],
-                "citations": [],
-            }
-            fallback_citations = []
-        else:
-            top = findings[:5]
-            lines = [f"{idx + 1}. {item.title} (priority {item.risk_score}, {item.risk_severity})" for idx, item in enumerate(top)]
-            fixed_any = any(item.fixed_versions for item in top)
-            fallback_citations = [
-                {"evidence_id": item.id, "kind": item.kind, "title": item.title, "source": item.source, "url": None, "note": "Matched stored finding"}
-                for item in evidence_items[:len(top)]
-            ]
-            fallback_analysis = {
-                "summary": f"Matched {len(findings)} current finding(s). Highest-priority matches: " + "; ".join(lines) + ".",
-                "why_flagged": "Ranked by the deterministic CodeShield risk score stored with each finding.",
-                "exploitability": "See each finding's detail page for EPSS status. EPSS is unknown where no CVE alias or probability was available.",
-                "impact": "Open the cited findings for package scope and manifest locations.",
-                "recommended_action": (
-                    "Review cited findings and validate remediation proposals before approval."
-                    if fixed_any else
-                    "Review cited findings; none of the top matches lists a fixed version, so manual triage is required."
-                ),
-                "confidence": "medium",
-                "unknowns": ["The deterministic fallback ranks stored finding metadata and does not generate a natural-language interpretation."],
-                "citations": fallback_citations,
-            }
+        top = findings[:5]
+        lines = [f"{idx + 1}. {item.title} (priority {item.risk_score}, {item.risk_severity})" for idx, item in enumerate(top)]
+        fixed_any = any(item.fixed_versions for item in top)
+        fallback_citations = [
+            {"evidence_id": item.id, "kind": item.kind, "title": item.title, "source": item.source, "url": None, "note": "Matched stored finding"}
+            for item in evidence_items[:len(top)]
+        ]
+        fallback_analysis = {
+            "summary": f"Matched {len(findings)} current finding(s). Highest-priority matches: " + "; ".join(lines) + ".",
+            "why_flagged": "Ranked by the deterministic CodeShield risk score stored with each finding.",
+            "exploitability": "See each finding's detail page for EPSS status. EPSS is unknown where no CVE alias or probability was available.",
+            "impact": "Open the cited findings for package scope and manifest locations.",
+            "recommended_action": (
+                "Review cited findings and validate remediation proposals before approval."
+                if fixed_any else
+                "Review cited findings; none of the top matches lists a fixed version, so manual triage is required."
+            ),
+            "confidence": "medium",
+            "unknowns": ["The deterministic fallback ranks stored finding metadata and does not generate a natural-language interpretation."],
+            "citations": fallback_citations,
+        }
         fallback_analysis["notice"] = (
             f"LLM analysis was unavailable or failed validation ({exc.code}). "
             "A deterministic keyword/evidence result was returned instead."

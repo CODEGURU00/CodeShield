@@ -259,6 +259,7 @@ def test_analyze_secret_finding_uses_credential_guidance(workspace):
     kinds = {citation["kind"] for citation in response.json()["data"]["citations"]}
     assert "secret" in kinds
     assert "risk_model" in kinds
+    assert "fixed_versions" not in kinds, "secret findings must not emit advisory fixed-version evidence"
 
 
 def test_findings_and_analyses_are_isolated_between_organizations(workspace, make_client):
